@@ -47,6 +47,7 @@ from starlette.responses import Response, StreamingResponse
 
 from open_webui.utils import logger
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
+from open_webui.utils.mcp import get_mcp_servers_data
 from open_webui.utils.logger import start_logger
 from open_webui.socket.main import (
     app as socket_app,
@@ -107,6 +108,7 @@ from open_webui.config import (
     ENABLE_DIRECT_CONNECTIONS,
     # Tool Server Configs
     TOOL_SERVER_CONNECTIONS,
+    MCP_SERVER_CONNECTIONS,
     # Code Execution
     ENABLE_CODE_EXECUTION,
     CODE_EXECUTION_ENGINE,
@@ -432,6 +434,8 @@ async def lifespan(app: FastAPI):
     if LICENSE_KEY:
         get_license_data(app, LICENSE_KEY)
 
+    app.state.MCP_SERVERS = await get_mcp_servers_data(app.state.config.MCP_SERVER_CONNECTIONS)
+
     asyncio.create_task(periodic_usage_pool_cleanup())
     yield
 
@@ -500,6 +504,15 @@ app.state.OPENAI_MODELS = {}
 ########################################
 
 app.state.config.TOOL_SERVER_CONNECTIONS = TOOL_SERVER_CONNECTIONS
+
+########################################
+#
+# MCP SERVERS
+#
+########################################
+
+app.state.config.MCP_SERVER_CONNECTIONS = MCP_SERVER_CONNECTIONS
+app.state.MCP_SERVERS = []
 app.state.TOOL_SERVERS = []
 
 ########################################

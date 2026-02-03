@@ -7,7 +7,7 @@ from open_webui.models.tools import (
     ToolForm,
     ToolModel,
     ToolResponse,
-    ToolUserResponse,
+    ToolUserResponse, ToolUserModel, ToolMeta,
     Tools,
 )
 from open_webui.utils.plugin import load_tool_module_by_id, replace_imports
@@ -70,7 +70,25 @@ async def get_tools(request: Request, user=Depends(get_verified_user)):
             )
         )
 
-    if user.role != "admin":
+    for server in request.app.state.MCP_SERVERS:
+        if server.get("status") == "error":
+             continue
+        tools.append(
+            ToolUserModel(
+                id=f"mcp:{server.get('idx', 0)}",
+                user_id="mcp",
+                name=f"MCP Server {server.get('idx', 0)} ({server.get('url')})",
+                content="",
+                specs=server.get("specs", []),
+                meta=ToolMeta(
+                    description=f"MCP Server at {server.get('url')}",
+                    manifest={}
+                ),
+                updated_at=0,
+                created_at=0
+            )
+        )
+
         tools = [
             tool
             for tool in tools

@@ -12,6 +12,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
+	import MCPServers from "$lib/components/admin/Settings/MCPServers.svelte";
 	import Connection from '$lib/components/chat/Settings/Tools/Connection.svelte';
 
 	import AddServerModal from '$lib/components/AddServerModal.svelte';
@@ -104,6 +105,9 @@
 							</div>
 						</div>
 					</div>
+
+					<hr class=" border-gray-100 dark:border-gray-850 my-2" />
+					<MCPServers />
 
 					<!-- <div class="mb-2.5 flex w-full justify-between">
 						<div class=" text-xs font-medium">{$i18n.t('Arena Models')}</div>

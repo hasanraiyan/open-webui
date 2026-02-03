@@ -915,6 +915,12 @@ TOOL_SERVER_CONNECTIONS = PersistentConfig(
     [],
 )
 
+
+MCP_SERVER_CONNECTIONS = PersistentConfig(
+    "MCP_SERVER_CONNECTIONS",
+    "tool_servers.mcp_connections",
+    [],
+)
 ####################################
 # WEBUI
 ####################################
