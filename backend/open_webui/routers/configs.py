@@ -7,7 +7,11 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.config import get_config, save_config
 from open_webui.config import BannerModel
 
-from open_webui.utils.tools import get_tool_server_data, get_tool_servers_data
+from open_webui.utils.tools import (
+    get_mcp_server_data,
+    get_tool_server_data,
+    get_tool_servers_data,
+)
 
 
 router = APIRouter()
@@ -78,6 +82,7 @@ class ToolServerConnection(BaseModel):
     path: str
     auth_type: Optional[str]
     key: Optional[str]
+    protocol: Optional[str] = None
     config: Optional[dict]
 
     model_config = ConfigDict(extra="allow")
@@ -128,7 +133,11 @@ async def verify_tool_servers_config(
         elif form_data.auth_type == "session":
             token = request.state.token.credentials
 
-        url = f"{form_data.url}/{form_data.path}"
+        protocol = (form_data.protocol or "openapi").lower()
+        default_path = "mcp" if protocol == "mcp" else "openapi.json"
+        url = f"{form_data.url}/{form_data.path or default_path}"
+        if protocol == "mcp":
+            return await get_mcp_server_data(token, url)
         return await get_tool_server_data(token, url)
     except Exception as e:
         raise HTTPException(

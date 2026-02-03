@@ -16,6 +16,8 @@
 
 	let showConfigModal = false;
 	let showDeleteConfirmDialog = false;
+
+	const defaultPathForProtocol = (value) => (value === 'mcp' ? 'mcp' : 'openapi.json');
 </script>
 
 <AddServerModal
@@ -44,7 +46,7 @@
 	<Tooltip
 		className="w-full relative"
 		content={$i18n.t(`WebUI will make requests to "{{url}}"`, {
-			url: `${connection?.url}/${connection?.path ?? 'openapi.json'}`
+			url: `${connection?.url}/${connection?.path ?? defaultPathForProtocol(connection?.protocol)}`
 		})}
 		placement="top-start"
 	>
