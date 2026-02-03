@@ -15,7 +15,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Tags from './common/Tags.svelte';
-	import { getToolServerData } from '$lib/apis';
+	import { getToolServerDataByProtocol } from '$lib/apis';
 	import { verifyToolServerConnection } from '$lib/apis/configs';
 	import AccessControl from './workspace/common/AccessControl.svelte';
 
@@ -32,6 +32,7 @@
 	let url = '';
 	let path = 'openapi.json';
 
+	let protocol = 'openapi';
 	let auth_type = 'bearer';
 	let key = '';
 
@@ -40,6 +41,19 @@
 	let enable = true;
 
 	let loading = false;
+	let lastProtocol = protocol;
+
+	const defaultPathForProtocol = (value) => (value === 'mcp' ? 'mcp' : 'openapi.json');
+
+	const syncPathForProtocol = (value) => {
+		const nextDefault = defaultPathForProtocol(value);
+		const currentDefault = defaultPathForProtocol(lastProtocol);
+
+		if (!path || path === currentDefault) {
+			path = nextDefault;
+		}
+		lastProtocol = value;
+	};
 
 	const verifyHandler = async () => {
 		if (url === '') {
@@ -53,9 +67,10 @@
 		}
 
 		if (direct) {
-			const res = await getToolServerData(
+			const res = await getToolServerDataByProtocol(
 				auth_type === 'bearer' ? key : localStorage.token,
-				`${url}/${path}`
+				`${url}/${path}`,
+				protocol
 			).catch((err) => {
 				toast.error($i18n.t('Connection failed'));
 			});
@@ -68,6 +83,7 @@
 			const res = await verifyToolServerConnection(localStorage.token, {
 				url,
 				path,
+				protocol,
 				auth_type,
 				key,
 				config: {
@@ -94,6 +110,7 @@
 		const connection = {
 			url,
 			path,
+			protocol,
 			auth_type,
 			key,
 			config: {
@@ -111,6 +128,7 @@
 		path = 'openapi.json';
 		key = '';
 		auth_type = 'bearer';
+		protocol = 'openapi';
 
 		enable = true;
 		accessControl = null;
@@ -119,7 +137,8 @@
 	const init = () => {
 		if (connection) {
 			url = connection.url;
-			path = connection?.path ?? 'openapi.json';
+			protocol = connection?.protocol ?? 'openapi';
+			path = connection?.path ?? defaultPathForProtocol(protocol);
 
 			auth_type = connection?.auth_type ?? 'bearer';
 			key = connection?.key ?? '';
@@ -131,6 +150,10 @@
 
 	$: if (show) {
 		init();
+	}
+
+	$: if (protocol !== lastProtocol) {
+		syncPathForProtocol(protocol);
 	}
 
 	onMount(() => {
@@ -230,7 +253,11 @@
 										class="w-full text-sm bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
 										type="text"
 										bind:value={path}
-										placeholder={$i18n.t('openapi.json Path')}
+										placeholder={
+											protocol === 'mcp'
+												? $i18n.t('mcp Path')
+												: $i18n.t('openapi.json Path')
+										}
 										autocomplete="off"
 										required
 									/>
@@ -272,6 +299,24 @@
 												{$i18n.t('Forwards system user session credentials to authenticate')}
 											</div>
 										{/if}
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<div class="flex gap-2 mt-2">
+							<div class="flex flex-col w-full">
+								<div class="text-xs text-gray-500">{$i18n.t('Protocol')}</div>
+
+								<div class="flex gap-2">
+									<div class="flex-shrink-0 self-start">
+										<select
+											class="w-full text-sm bg-transparent dark:bg-gray-900 placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden pr-5"
+											bind:value={protocol}
+										>
+											<option value="openapi">OpenAPI</option>
+											<option value="mcp">MCP</option>
+										</select>
 									</div>
 								</div>
 							</div>

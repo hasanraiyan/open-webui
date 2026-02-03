@@ -23,6 +23,7 @@ from typing import (
     Type,
 )
 from functools import update_wrapper, partial
+from uuid import uuid4
 
 
 from fastapi import Request
@@ -41,6 +42,9 @@ from open_webui.env import AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA
 import copy
 
 log = logging.getLogger(__name__)
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_CLIENT_INFO = {"name": "open-webui", "version": "0.0.0"}
 
 
 def get_async_tool_function_and_apply_extra_params(
@@ -82,6 +86,7 @@ def get_tools(
                         break
                 assert tool_server_data is not None
                 specs = tool_server_data.get("specs", [])
+                server_protocol = tool_server_data.get("protocol", "openapi")
 
                 for spec in specs:
                     function_name = spec["name"]
@@ -94,11 +99,21 @@ def get_tools(
                     elif auth_type == "session":
                         token = request.state.token.credentials
 
-                    def make_tool_function(function_name, token, tool_server_data):
+                    def make_tool_function(
+                        function_name, token, tool_server_data, server_protocol
+                    ):
                         async def tool_function(**kwargs):
                             print(
                                 f"Executing tool function {function_name} with params: {kwargs}"
                             )
+                            if server_protocol == "mcp":
+                                return await execute_mcp_tool(
+                                    token=token,
+                                    url=tool_server_data["endpoint"],
+                                    name=function_name,
+                                    params=kwargs,
+                                )
+
                             return await execute_tool_server(
                                 token=token,
                                 url=tool_server_data["url"],
@@ -110,7 +125,7 @@ def get_tools(
                         return tool_function
 
                     tool_function = make_tool_function(
-                        function_name, token, tool_server_data
+                        function_name, token, tool_server_data, server_protocol
                     )
 
                     callable = get_async_tool_function_and_apply_extra_params(
@@ -420,6 +435,33 @@ def convert_openapi_to_tool_payload(openapi_spec):
     return tool_payload
 
 
+def convert_mcp_tools_to_tool_payload(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tool_payload = []
+
+    for tool in tools:
+        input_schema = tool.get("inputSchema") or {
+            "type": "object",
+            "properties": {},
+        }
+        tool_payload.append(
+            {
+                "type": "function",
+                "name": tool.get("name"),
+                "description": tool.get(
+                    "description", tool.get("name", "No description available.")
+                ),
+                "parameters": input_schema,
+            }
+        )
+
+    return tool_payload
+
+
+def normalize_tool_server_protocol(server: Dict[str, Any]) -> str:
+    protocol = server.get("protocol") or server.get("type") or "openapi"
+    return protocol.lower()
+
+
 async def get_tool_server_data(token: str, url: str) -> Dict[str, Any]:
     headers = {
         "Accept": "application/json",
@@ -452,12 +494,105 @@ async def get_tool_server_data(token: str, url: str) -> Dict[str, Any]:
         raise Exception(error)
 
     data = {
+        "protocol": "openapi",
         "openapi": res,
         "info": res.get("info", {}),
         "specs": convert_openapi_to_tool_payload(res),
     }
 
     print("Fetched data:", data)
+    return data
+
+
+async def mcp_request(
+    session: aiohttp.ClientSession,
+    url: str,
+    method: str,
+    params: Dict[str, Any],
+    headers: Dict[str, str],
+) -> Dict[str, Any]:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": str(uuid4()),
+        "method": method,
+        "params": params,
+    }
+    async with session.post(url, json=payload, headers=headers) as response:
+        if response.status >= 400:
+            text = await response.text()
+            raise Exception(f"HTTP error {response.status}: {text}")
+        res = await response.json()
+    if "error" in res:
+        raise Exception(res["error"])
+    return res.get("result", {})
+
+
+async def mcp_notify(
+    session: aiohttp.ClientSession,
+    url: str,
+    method: str,
+    params: Dict[str, Any],
+    headers: Dict[str, str],
+) -> None:
+    payload = {
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params,
+    }
+    async with session.post(url, json=payload, headers=headers) as response:
+        if response.status >= 400:
+            text = await response.text()
+            raise Exception(f"HTTP error {response.status}: {text}")
+
+
+async def get_mcp_server_data(token: str, url: str) -> Dict[str, Any]:
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    error = None
+    try:
+        timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            initialize_result = await mcp_request(
+                session,
+                url,
+                "initialize",
+                {
+                    "clientInfo": MCP_CLIENT_INFO,
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                },
+                headers,
+            )
+            await mcp_notify(session, url, "initialized", {}, headers)
+            tools_result = await mcp_request(
+                session,
+                url,
+                "tools/list",
+                {},
+                headers,
+            )
+    except Exception as err:
+        log.exception(f"Could not fetch MCP tool server spec from {url}")
+        if isinstance(err, dict) and "detail" in err:
+            error = err["detail"]
+        else:
+            error = str(err)
+        raise Exception(error)
+
+    tools = tools_result.get("tools", [])
+    data = {
+        "protocol": "mcp",
+        "info": initialize_result.get("serverInfo", {}),
+        "specs": convert_mcp_tools_to_tool_payload(tools),
+        "tools": tools,
+    }
+
+    print("Fetched MCP data:", data)
     return data
 
 
@@ -468,7 +603,10 @@ async def get_tool_servers_data(
     server_entries = []
     for idx, server in enumerate(servers):
         if server.get("config", {}).get("enable"):
-            url_path = server.get("path", "openapi.json")
+            protocol = normalize_tool_server_protocol(server)
+            url_path = server.get(
+                "path", "mcp" if protocol == "mcp" else "openapi.json"
+            )
             full_url = f"{server.get('url')}/{url_path}"
 
             auth_type = server.get("auth_type", "bearer")
@@ -478,30 +616,37 @@ async def get_tool_servers_data(
                 token = server.get("key", "")
             elif auth_type == "session":
                 token = session_token
-            server_entries.append((idx, server, full_url, token))
+            server_entries.append((idx, server, full_url, token, protocol))
 
     # Create async tasks to fetch data
-    tasks = [get_tool_server_data(token, url) for (_, _, url, token) in server_entries]
+    tasks = []
+    for (_, _, url, token, protocol) in server_entries:
+        if protocol == "mcp":
+            tasks.append(get_mcp_server_data(token, url))
+        else:
+            tasks.append(get_tool_server_data(token, url))
 
     # Execute tasks concurrently
     responses = await asyncio.gather(*tasks, return_exceptions=True)
 
     # Build final results with index and server metadata
     results = []
-    for (idx, server, url, _), response in zip(server_entries, responses):
+    for (idx, server, url, _, protocol), response in zip(server_entries, responses):
         if isinstance(response, Exception):
             print(f"Failed to connect to {url} OpenAPI tool server")
             continue
 
-        results.append(
-            {
-                "idx": idx,
-                "url": server.get("url"),
-                "openapi": response.get("openapi"),
-                "info": response.get("info"),
-                "specs": response.get("specs"),
-            }
-        )
+        result = {
+            "idx": idx,
+            "url": server.get("url"),
+            "endpoint": url,
+            "protocol": protocol,
+            "info": response.get("info"),
+            "specs": response.get("specs"),
+        }
+        if protocol == "openapi":
+            result["openapi"] = response.get("openapi")
+        results.append(result)
 
     return results
 
@@ -594,4 +739,40 @@ async def execute_tool_server(
     except Exception as err:
         error = str(err)
         print("API Request Error:", error)
+        return {"error": error}
+
+
+async def execute_mcp_tool(
+    token: str, url: str, name: str, params: Dict[str, Any]
+) -> Any:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    error = None
+    try:
+        async with aiohttp.ClientSession() as session:
+            await mcp_request(
+                session,
+                url,
+                "initialize",
+                {
+                    "clientInfo": MCP_CLIENT_INFO,
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                },
+                headers,
+            )
+            await mcp_notify(session, url, "initialized", {}, headers)
+            result = await mcp_request(
+                session,
+                url,
+                "tools/call",
+                {"name": name, "arguments": params},
+                headers,
+            )
+            return result
+    except Exception as err:
+        error = str(err)
+        print("MCP Request Error:", error)
         return {"error": error}

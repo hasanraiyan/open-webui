@@ -338,28 +338,166 @@ export const getToolServerData = async (token: string, url: string) => {
 	return data;
 };
 
+const MCP_PROTOCOL_VERSION = '2024-11-05';
+const MCP_CLIENT_INFO = { name: 'open-webui', version: '0.0.0' };
+let mcpRequestId = 0;
+
+const convertMcpToolsToToolPayload = (tools: Array<Record<string, any>>) => {
+	return tools.map((tool) => ({
+		type: 'function',
+		name: tool.name,
+		description: tool.description ?? tool.name ?? 'No description available.',
+		parameters: tool.inputSchema ?? { type: 'object', properties: {} }
+	}));
+};
+
+const mcpRequest = async (
+	token: string,
+	url: string,
+	method: string,
+	params: Record<string, any>
+) => {
+	const res = await fetch(url, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			id: `${Date.now()}-${++mcpRequestId}`,
+			method,
+			params
+		})
+	});
+
+	if (!res.ok) {
+		throw await res.text();
+	}
+
+	const payload = await res.json();
+
+	if (payload?.error) {
+		throw payload.error;
+	}
+
+	return payload?.result ?? {};
+};
+
+const mcpNotify = async (
+	token: string,
+	url: string,
+	method: string,
+	params: Record<string, any>
+) => {
+	const res = await fetch(url, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			method,
+			params
+		})
+	});
+
+	if (!res.ok) {
+		throw await res.text();
+	}
+};
+
+export const getMcpServerData = async (token: string, url: string) => {
+	let error = null;
+
+	const initialize = await mcpRequest(token, url, 'initialize', {
+		clientInfo: MCP_CLIENT_INFO,
+		protocolVersion: MCP_PROTOCOL_VERSION,
+		capabilities: { tools: {} }
+	}).catch((err) => {
+		console.log(err);
+		error = err;
+		return null;
+	});
+
+	if (error) {
+		throw error;
+	}
+
+	await mcpNotify(token, url, 'initialized', {}).catch((err) => {
+		console.log(err);
+		error = err;
+	});
+
+	if (error) {
+		throw error;
+	}
+
+	const tools = await mcpRequest(token, url, 'tools/list', {}).catch((err) => {
+		console.log(err);
+		error = err;
+		return null;
+	});
+
+	if (error) {
+		throw error;
+	}
+
+	const toolList = tools?.tools ?? [];
+
+	const data = {
+		protocol: 'mcp',
+		info: initialize?.serverInfo ?? {},
+		specs: convertMcpToolsToToolPayload(toolList),
+		tools: toolList
+	};
+
+	console.log(data);
+	return data;
+};
+
+export const getToolServerDataByProtocol = async (
+	token: string,
+	url: string,
+	protocol: string = 'openapi'
+) => {
+	if (protocol === 'mcp') {
+		return await getMcpServerData(token, url);
+	}
+
+	return await getToolServerData(token, url);
+};
+
 export const getToolServersData = async (i18n, servers: object[]) => {
 	return (
 		await Promise.all(
 			servers
 				.filter((server) => server?.config?.enable)
 				.map(async (server) => {
-					const data = await getToolServerData(
+					const protocol = (server?.protocol ?? server?.type ?? 'openapi').toLowerCase();
+					const defaultPath = protocol === 'mcp' ? 'mcp' : 'openapi.json';
+					const data = await getToolServerDataByProtocol(
 						(server?.auth_type ?? 'bearer') === 'bearer' ? server?.key : localStorage.token,
-						server?.url + '/' + (server?.path ?? 'openapi.json')
+						server?.url + '/' + (server?.path ?? defaultPath),
+						protocol
 					).catch((err) => {
 						toast.error(
 							i18n.t(`Failed to connect to {{URL}} OpenAPI tool server`, {
-								URL: server?.url + '/' + (server?.path ?? 'openapi.json')
+								URL: server?.url + '/' + (server?.path ?? defaultPath)
 							})
 						);
 						return null;
 					});
 
 					if (data) {
-						const { openapi, info, specs } = data;
+						const { openapi, info, specs, protocol: dataProtocol } = data;
 						return {
 							url: server?.url,
+							endpoint: server?.url + '/' + (server?.path ?? defaultPath),
+							protocol: dataProtocol ?? protocol,
 							openapi: openapi,
 							info: info,
 							specs: specs
@@ -375,11 +513,24 @@ export const executeToolServer = async (
 	url: string,
 	name: string,
 	params: Record<string, any>,
-	serverData: { openapi: any; info: any; specs: any }
+	serverData: { openapi?: any; info: any; specs: any; protocol?: string; endpoint?: string }
 ) => {
 	let error = null;
 
 	try {
+		if (serverData?.protocol === 'mcp') {
+			await mcpRequest(token, serverData?.endpoint ?? url, 'initialize', {
+				clientInfo: MCP_CLIENT_INFO,
+				protocolVersion: MCP_PROTOCOL_VERSION,
+				capabilities: { tools: {} }
+			});
+			await mcpNotify(token, serverData?.endpoint ?? url, 'initialized', {});
+			return await mcpRequest(token, serverData?.endpoint ?? url, 'tools/call', {
+				name,
+				arguments: params
+			});
+		}
+
 		// Find the matching operationId in the OpenAPI spec
 		const matchingRoute = Object.entries(serverData.openapi.paths).find(([_, methods]) =>
 			Object.entries(methods as any).some(([__, operation]: any) => operation.operationId === name)
