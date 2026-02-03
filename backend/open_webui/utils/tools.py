@@ -1,3 +1,4 @@
+from open_webui.utils.mcp import execute_mcp_tool
 import inspect
 import logging
 import re
@@ -132,6 +133,47 @@ def get_tools(
                         log.warning(f"Discarding {tool_id}.{function_name}")
                     else:
                         tools_dict[function_name] = tool_dict
+            elif tool_id.startswith("mcp:"):
+                try:
+                    server_idx = int(tool_id.split(":")[1])
+                    mcp_server_data = None
+                    for server in request.app.state.MCP_SERVERS:
+                        if server.get("idx") == server_idx:
+                            mcp_server_data = server
+                            break
+
+                    if mcp_server_data:
+                        specs = mcp_server_data.get("specs", [])
+                        for spec in specs:
+                            function_name = spec["name"]
+
+                            def make_mcp_tool_function(function_name, url):
+                                async def tool_function(**kwargs):
+                                    return await execute_mcp_tool(
+                                        url=url,
+                                        name=function_name,
+                                        params=kwargs
+                                    )
+                                return tool_function
+
+                            tool_function = make_mcp_tool_function(function_name, mcp_server_data["url"])
+
+                            callable = get_async_tool_function_and_apply_extra_params(
+                                tool_function, {}
+                            )
+
+                            tool_dict = {
+                                "tool_id": tool_id,
+                                "callable": callable,
+                                "spec": spec
+                            }
+
+                            if function_name in tools_dict:
+                                log.warning(f"Tool {function_name} already exists!")
+                            else:
+                                tools_dict[function_name] = tool_dict
+                except Exception as e:
+                    log.error(f"Error loading MCP tool {tool_id}: {e}")
             else:
                 continue
         else:
